@@ -21,6 +21,10 @@ import (
 //   - Binds body fields from request body (json:"name" or body:"")
 //   - Validates all fields using validation tags (required, minLength, etc.)
 //
+// Fields of embedded structs are bound as if they were declared on the
+// request itself, whichever source they come from. The body is read only when
+// at least one field, embedded or not, is tagged json or body.
+//
 // A field tagged path, query or header is only ever bound from that source.
 // The body cannot set it, even when it names the field (encoding/json matches
 // untagged field names case-insensitively) and even when the field also
