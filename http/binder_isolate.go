@@ -44,8 +44,9 @@ type bodyBindPlan struct {
 	// value as before.
 	params *paramFieldSet
 
-	// hasBodyFields reports whether any top level field is tagged json or
-	// body and is not a parameter. Without one the body is not read at all.
+	// hasBodyFields reports whether any field, including those of flattened
+	// embedded structs, is tagged json or body and is not a parameter.
+	// Without one the body is not read at all.
 	hasBodyFields bool
 }
 
@@ -138,21 +139,61 @@ func collectParamFields(rt reflect.Type) *paramFieldSet {
 	return &set
 }
 
-// structHasBodyFields reports whether rt has a top level field that the body
-// fills: one tagged json or body that is not also a parameter.
+// structHasBodyFields reports whether rt has a field that the body fills: one
+// tagged json or body that is not also a parameter. Fields of flattened
+// embedded structs count, since the decoder promotes them.
 func structHasBodyFields(rt reflect.Type) bool {
+	return hasBodyFields(rt, map[reflect.Type]bool{})
+}
+
+// hasBodyFields does the work of structHasBodyFields. seen holds the types
+// already visited, so a type that embeds a pointer to itself ends the walk
+// instead of recursing forever.
+func hasBodyFields(rt reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[rt] {
+		return false
+	}
+
+	seen[rt] = true
+
 	for i := range rt.NumField() {
 		field := rt.Field(i)
 
-		if isParamField(field) {
+		// The decoder never fills an unexported field, but it does fill the
+		// exported fields of an unexported embedded struct.
+		if isParamField(field) || (!field.IsExported() && !field.Anonymous) {
 			continue
 		}
 
-		if tag := field.Tag.Get("json"); tag != "" && tag != "-" {
+		jsonTag := field.Tag.Get("json")
+		if jsonTag != "" && jsonTag != "-" {
 			return true
 		}
 
 		if tag := field.Tag.Get("body"); tag != "" && tag != "-" {
+			return true
+		}
+
+		// An embed tagged form is bound as a single field and one tagged
+		// json:"-" is skipped by the decoder. Neither is flattened.
+		if !field.Anonymous || jsonTag == "-" || field.Tag.Get("form") != "" {
+			continue
+		}
+
+		embedded := field.Type
+
+		if embedded.Kind() == reflect.Pointer {
+			// The decoder cannot allocate an unexported embedded pointer, and
+			// collectParamFields does not protect the parameters behind one,
+			// so it is no reason to read the body.
+			if !field.IsExported() {
+				continue
+			}
+
+			embedded = embedded.Elem()
+		}
+
+		if embedded.Kind() == reflect.Struct && hasBodyFields(embedded, seen) {
 			return true
 		}
 	}
